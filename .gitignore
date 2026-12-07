@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Training artifacts
+log/
+logs/
+results/
+nohup.out
+*.pth
+*.npz
+*.pt
+*.pdf
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store

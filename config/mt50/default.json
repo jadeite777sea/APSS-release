@@ -1,0 +1,86 @@
+{
+    "algorithm": "apss",
+    "env": {
+        "env_type": "metaworld",
+        "env_name": "mt50",
+        "random_goal": true,
+        "obs_mode": "onehot_id",
+        "wrapper": [
+            {
+                "name": "scale_reward_wrapper",
+                "kwargs": {
+                    "reward_scale": 0.1
+                }
+            }
+        ]
+    },
+    "replay_buffer": {
+        "size": 400000,
+        "load_from_dir": null,
+        "prefill_steps": null
+    },
+    "policy_net": "RoutingPolicy",
+    "value_net": "FlattenRoutingNet",
+    "net": {
+        "base_type": "mlp",
+        "hidden_shapes": [400, 400],
+        "em_hidden_shapes": [400],
+        "module_hidden": 400,
+        "module_num": 1,
+        "gate_hiddens": [256, 256],
+        "top_k": null,
+        "rescale_prob": true,
+        "route_as_sample": false,
+        "use_resnet": true,
+        "resrouting": true,
+        "task_num": 50,
+        "explore_sample": true,
+        "temperature_sample": false,
+        "use_independent_group_encoder": false,
+        "per_group_encoder": false,
+        "fuse": "mul",
+        "fuseg": "z_only"
+    },
+    "general_setting": {
+        "discount": 0.99,
+        "pretrain_epochs": 0,
+        "num_epochs": 5000,
+        "epoch_frames": 200,
+        "max_episode_frames": 200,
+        "batch_size": 6400,
+        "min_pool": 1000,
+        "target_hard_update_period": 1,
+        "use_soft_update": true,
+        "tau": 0.005,
+        "opt_times": 200,
+        "eval_epoch_interval": 50,
+        "eval_episodes": 100,
+        "save_interval": 5000,
+        "offline_only": false
+    },
+    "sac": {
+        "plr": 3e-4,
+        "qlr": 3e-4,
+        "reparameterization": true,
+        "automatic_entropy_tuning": true,
+        "max_log_alpha": 0.0,
+        "temp_reweight": false,
+        "policy_std_reg_weight": 0,
+        "policy_mean_reg_weight": 0,
+        "disable_entropy": false,
+        "experience_rate": 1.0,
+        "group_update_rate": 1.0,
+        "reset_before_build_group_heads": false,
+        "is_group_policy": false,
+        "group_reset_on_recluster": true,
+        "group_recluster_times": 0,
+
+        "apss_mode": true,
+        "apss_window_size": 5,
+        "apss_warmup_trajs": 50,
+        "apss_beta": 1.0,
+        "apss_delta": 0.2,
+        "apss_hgrp_steps": 7500000,
+        "apss_update_budget_share": 0.5
+    }
+}
