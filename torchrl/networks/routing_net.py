@@ -983,6 +983,23 @@ class RoutingModule(nn.Module):
                 torch.cat(softmax_gates_list,-1))
 
 class RoutingNet(nn.Module):
+    """
+    Dual-branch task-conditioned network aligned with the APSS main paper.
+
+    - ``base`` branch (generalist MTSAC backbone, ``policy_mode="base"``):
+      a fully shared MLP trunk ``base_encoder`` + ``last`` head taking
+      [s_t, one_hot(e_i)] (and action a_t for the critic). Its output depends
+      on both the state and the one-hot task representation.
+
+    - ``group`` branch (auxiliary policy/critic, ``policy_mode="group"``):
+      auxiliary shared encoder ``aux_encoder`` F_psi(s_t, e_i) (or F_psi(s_t, a_t, e_i)
+      for the critic) followed by the specialized module bank ``group_heads``
+      with one module M_j per task group (Eq. 9: o_{t,i} = sum_j d_{ij} M_j(F_psi)).
+
+    The generalist and auxiliary branches use disjoint parameters. Rebuilding
+    ``group_heads`` reinitializes the specialized modules while retaining
+    ``aux_encoder`` (the auxiliary shared encoder F_psi).
+    """
     def __init__(
             self,
             task_num,
@@ -1013,99 +1030,59 @@ class RoutingNet(nn.Module):
 
         super().__init__()
 
+        self.task_num = task_num
+        self.base_input_shape = int(np.sum(input_shape[:-1]))
+        self.em_input_shape = int(input_shape[-1])
+        self.activation_func = activation_func
+        self.cond_ob = cond_ob
         self.use_independent_group_encoder = use_independent_group_encoder
         self.per_group_encoder = per_group_encoder
 
-        print(f"RoutingNet: use_independent_group_encoder={self.use_independent_group_encoder}, "
-              f"per_group_encoder={self.per_group_encoder}")
+        # Full conditioning input: [state, task_embedding] for actor,
+        # [state, action, task_embedding] for critic (assembled in FlattenRoutingNet).
+        full_in_dim = self.base_input_shape + self.em_input_shape
+        enc_hidden = list(hidden_shapes)
 
-        self.task_num = task_num
-        self.base_input_shape = np.sum(input_shape[:-1])
-        self.em_input_shape   = input_shape[-1]
-        self.activation_func  = activation_func
-        self.cond_ob          = cond_ob
-
-        print("fuse",fuse)
-        print("fuseg",fuseg)
-        self.encoder = SharedEncoder(
-            base_type       = base_type,
-            input_shape     = (self.base_input_shape, self.em_input_shape),
-            hidden_shapes   = hidden_shapes,
-            em_hidden_shapes= em_hidden_shapes,
-            activation_func = activation_func,
-            cond_ob         = cond_ob,
-            fuse            = fuse,
-            **kwargs
+        # Generalist branch (fully shared task-conditioned MLP + linear head)
+        self.base_encoder = base_type(
+            input_shape=full_in_dim,
+            hidden_shapes=enc_hidden,
+            activation_func=activation_func,
+            last_activation_func=null_activation,
         )
-        self.group_encoder = None
-        self.group_encoders = None
-
-        if self.use_independent_group_encoder and not self.per_group_encoder:
-            self.group_encoder = SharedEncoder(
-                base_type=base_type,
-                input_shape=(self.base_input_shape, self.em_input_shape),
-                hidden_shapes=hidden_shapes,
-                em_hidden_shapes=em_hidden_shapes,
-                activation_func=activation_func,
-                cond_ob=cond_ob,
-                fuse=fuseg,
-                **kwargs
-            )
-
-
-        self.routing_net = RoutingModule(
-                                module_input_shape = self.base.output_shape,
-                                module_num = module_num,
-                                module_hidden = module_hidden,
-                                gate_input_shape = self.em_base.output_shape,
-                                gate_hiddens = gate_hiddens,
-                                top_k = top_k,
-                                rescale_prob = rescale_prob,
-                                route_as_sample = route_as_sample,
-                                use_resnet = use_resnet,
-                                resrouting = resrouting,
-                                explore_sample = explore_sample,
-                                temperature_sample = temperature_sample,
-                                module_hidden_init_func = module_hidden_init_func,
-                                activation_func = activation_func,
-                                task_num = task_num       
-                            )
-        
-        self.last = nn.Linear(module_hidden, output_shape)
+        self.last = nn.Linear(self.base_encoder.output_shape, output_shape)
         last_init_func(self.last)
-    
-    @property
-    def base(self):
-        return self.encoder.base
 
-    @property
-    def em_base(self):
-        return self.encoder.em_base
+        # Auxiliary shared encoder F_psi (retained across regrouping)
+        self.aux_encoder = base_type(
+            input_shape=full_in_dim,
+            hidden_shapes=enc_hidden,
+            activation_func=activation_func,
+            last_activation_func=activation_func,
+        )
+
+        # Specialized module bank, built dynamically by build_group_heads()
+        self.group_heads = None
 
     def forward(self, x, idx=None, explore=True):
-        z, e = self.encoder.encode_pair(x)
-
-        out, _, _, _ = self.routing_net(
-            z, e, idx, explore=explore,
-        )
-        out = self.last(out)
-        return out
+        """Generalist (``base``) forward: fully shared MLP on [s_t, e_i] (plus action)."""
+        return self.last(self.base_encoder(x))
 
     def copy(self):
         return copy.deepcopy(self)
-    
+
     def build_group_heads(self, *,
                       k_groups: int,
                       head_hidden=(256, 256),
                       include_base_head_on_h: bool = False,
                       last_init=init.uniform_init,
                       **kwargs):
-        """Phase B: create group heads based on encoder output dim + network output dim."""
+        """Create/replace the auxiliary specialized module bank M_1..M_K."""
         act_dim = self.last.out_features
         gh = GroupedHeads(
             task_num=self.task_num,
             k_groups=k_groups,
-            in_dim=self.encoder.output_dim,
+            in_dim=self.aux_encoder.output_shape,
             out_dim=act_dim,
             head_hidden=head_hidden,
             last_init=last_init,
@@ -1116,165 +1093,24 @@ class RoutingNet(nn.Module):
         gh.to(dev)
 
         self.group_heads = gh
-       
         return self.group_heads
-    
-    def group_encode(self, x: torch.Tensor, task_ids: torch.Tensor | None, *,
-                    check: bool = False, verbose: int = 1):
-        if not self.use_independent_group_encoder:
-            return self.encoder.encode(x)
-        if self.group_encoder is not None:
-            return self.group_encoder.encode(x)
 
-        assert self.group_encoders is not None, "per_group_encoder=True but build_group_heads() has not been called"
-        assert hasattr(self, "group_heads") and hasattr(self.group_heads, "task_to_group")
+    def group_encode(self, x: torch.Tensor, task_ids: torch.Tensor | None = None,
+                     **kwargs) -> torch.Tensor:
+        """Auxiliary shared encoder F_psi: maps [s_t, e_i] (or [s_t, a_t, e_i]) to features."""
+        return self.aux_encoder(x)
 
-        dev = x.device
-        Z = self.encoder.output_dim
-        K = len(self.group_encoders)
-
-        if x.dim() == 2:
-            assert task_ids is not None and task_ids.dim() == 1 and task_ids.size(0) == x.size(0)
-            ttg = self.group_heads.task_to_group.to(dev)          # [T]
-            g_sample = ttg[task_ids.to(dev).long()]               # [B]
-            B = x.size(0)
-            h_out = x.new_zeros(B, Z)
-
-            for gi, enc in enumerate(self.group_encoders):
-                m = (g_sample == gi)
-                if m.any():
-                    idx = m.nonzero(as_tuple=False).squeeze(1)    # [B_g]
-                    h_sel = enc.encode(x.index_select(0, idx))    # [B_g, Z]
-                    h_out.index_copy_(0, idx, h_sel)
-
-            if check:
-                self._debug_validate_group_encode_2d(x, h_out, g_sample, K, verbose=verbose)
-            return h_out
-
-        elif x.dim() == 3:
-            B, T, _ = x.shape
-            ttg = self.group_heads.task_to_group.to(dev)          # [T]
-            
-            h_out = x.new_zeros(B, T, Z)
-
-            h_out_t = h_out.transpose(0, 1).contiguous()          # [T, B, Z]
-            x_t     = x.transpose(0, 1).contiguous()              # [T, B, D]
-            for gi, enc in enumerate(self.group_encoders):
-                m_t = (ttg == gi)                                 # [T]
-                if m_t.any():
-                    idx_t = m_t.nonzero(as_tuple=False).squeeze(1)  # [T_g]
-                    h_sel = enc.encode(x_t.index_select(0, idx_t))
-                    if h_sel.dim() == 3 and h_sel.shape[0] == idx_t.size(0):
-                        h_out_t.index_copy_(0, idx_t, h_sel)
-                    else:
-                        h_out_t.index_copy_(0, idx_t, h_sel.transpose(0, 1))
-
-            h_out = h_out_t.transpose(0, 1).contiguous()
-            if check:
-                self._debug_validate_group_encode_3d(x, h_out, ttg, K, verbose=verbose)
-            return h_out
-
-        else:
-            raise ValueError(f"Unsupported x.dim()={x.dim()}")
-
-
-    
-    
     def set_task_to_group(self, mapping):
-        assert hasattr(self, "group_heads"), "call build_group_heads() first"
+        assert self.group_heads is not None, "call build_group_heads() first"
         self.group_heads.set_task_to_group(mapping)
 
- 
-
-   
-    
     def reset_parameters(self, is_group=False, is_encoder=False, is_expert=False, is_router=False):
         if is_encoder:
-            self.encoder.reset_parameters()
-
-            if self.use_independent_group_encoder and not self.per_group_encoder:
-                if hasattr(self, "group_encoder") and self.group_encoder is not None:
-                    print("group_encoder reset")
-                    self.group_encoder.reset_parameters()
-
-            # per-group encoders
-            if self.use_independent_group_encoder and self.per_group_encoder:
-                if hasattr(self, "group_encoders") and self.group_encoders is not None:
-                    for enc in self.group_encoders:
-                        enc.reset_parameters()
-
+            self.base_encoder.reset_parameters()
+            self.aux_encoder.reset_parameters()
+            self.last.reset_parameters()
         if is_group:
-            if hasattr(self, "group_heads") and self.group_heads is not None:
-                print("group_heads reset")
+            if self.group_heads is not None:
                 self.group_heads.reset_parameters()
             else:
                 print("[RoutingNet.reset_parameters] warning: group_heads not found, skipping group reset")
-
-        if is_expert:
-            self.routing_net.reset_expert_parameters()
-            self.last.reset_parameters()
-
-        if is_router:
-            self.routing_net.reset_gate_parameters()
-
-
-        
-
-    @torch.no_grad()
-    def _debug_validate_group_encode_2d(self, x, h_out, g_sample, K, verbose=1):
-        """2D case: [B, D] -> [B, Z]"""
-        assert g_sample.min().item() >= 0 and g_sample.max().item() < K, \
-            f"Invalid group id: min={int(g_sample.min())}, max={int(g_sample.max())}, K={K}"
-
-        counts = {gi: int((g_sample == gi).sum().item()) for gi in range(K)}
-        if verbose:
-            print(f"[GroupEncode-2D] counts per group: {counts}")
-
-        missed = (h_out.abs().sum(dim=-1) == 0).nonzero(as_tuple=False).squeeze(-1)
-        assert missed.numel() == 0, f"[GroupEncode-2D] unfilled sample indices: {missed.tolist()}"
-
-        max_err = 0.0
-        for gi, enc in enumerate(self.group_encoders):
-            idx = (g_sample == gi).nonzero(as_tuple=False).squeeze(1)
-            if idx.numel() == 0: 
-                continue
-            ref = enc.encode(x.index_select(0, idx))              # [B_g, Z]
-            cur = h_out.index_select(0, idx)
-            err = (ref - cur).abs().max().item()
-            max_err = max(max_err, err)
-        if verbose:
-            print(f"[GroupEncode-2D] max_abs_err(recompute vs h_out) = {max_err:.3e}")
-
-    @torch.no_grad()
-    def _debug_validate_group_encode_3d(self, x, h_out, ttg, K, verbose=1):
-        """3D case: [B, T, D] -> [B, T, Z]"""
-        assert ttg.min().item() >= 0 and ttg.max().item() < K, \
-            f"Invalid group id: min={int(ttg.min())}, max={int(ttg.max())}, K={K}"
-
-        counts = {gi: int((ttg == gi).sum().item()) for gi in range(K)}
-        if verbose:
-            print(f"[GroupEncode-3D] per-task columns per group: {counts}")
-
-        missed_bt = (h_out.abs().sum(dim=-1) == 0).nonzero(as_tuple=False)
-        assert missed_bt.numel() == 0, f"[GroupEncode-3D] unfilled positions (B,T): {missed_bt.tolist()}"
-
-        B, T, _ = x.shape
-        x_t     = x.transpose(0, 1).contiguous()       # [T,B,D]
-        h_out_t = h_out.transpose(0, 1).contiguous()   # [T,B,Z]
-
-        max_err = 0.0
-        for gi, enc in enumerate(self.group_encoders):
-            idx_t = (ttg == gi).nonzero(as_tuple=False).squeeze(1)
-            if idx_t.numel() == 0:
-                continue
-            ref = enc.encode(x_t.index_select(0, idx_t))
-            cur = h_out_t.index_select(0, idx_t)
-            if ref.dim() == 3 and ref.shape[0] == idx_t.numel():
-                pass  # [T_g,B,Z]
-            else:
-                ref = ref.transpose(0, 1)
-
-            err = (ref - cur).abs().max().item()
-            max_err = max(max_err, err)
-        if verbose:
-            print(f"[GroupEncode-3D] max_abs_err(recompute vs h_out) = {max_err:.3e}")

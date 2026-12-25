@@ -77,7 +77,6 @@
 
         "apss_mode": true,
         "apss_window_size": 5,
-        "apss_warmup_trajs": 50,
         "apss_beta": 1.0,
         "apss_delta": 0.2,
         "apss_hgrp_steps": 7500000,

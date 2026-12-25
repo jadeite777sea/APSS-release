@@ -80,24 +80,22 @@ class SuccessWindows:
             dtype=np.float32,
         )
 
-    # ── Algorithm 2, Line 21: warm-up check ──
-    def warmup_done(self, min_trajs: int = 50) -> bool:
+    # ── Main paper, "Task-Wise Policy-Source Weighting": warm-up check ──
+    def warmup_done(self, min_trajs: int | None = None) -> bool:
         """
-        Algorithm 2 Line 21 + Supplementary Table 1 warm-up threshold.
+        Main paper warm-up rule (Section "Task-Wise Policy-Source Weighting"):
 
-        True iff every (source, task) pair has accumulated at least
-        `min_trajs` training trajectories. The FIFO window only keeps
-        the latest W entries, but total trajectory count determines
-        when adaptive mechanisms activate.
+        The adaptive mechanisms are activated only after every task–policy-source
+        pair has accumulated at least W training trajectories, where W is the
+        FIFO window capacity (apss_window_size, W=5 in the paper). Equivalently,
+        every source-specific FIFO window Q_{p,i} is full (|Q_{p,i}| = W).
 
-        Args:
-            min_trajs: minimum total trajectories per (source, task).
-                       Paper default: 50 ("Warm-up trajectories per
-                       task-source pair").
+        `min_trajs` is accepted only for backward-compatible call signatures and
+        is intentionally ignored so warm-up always follows the paper's W rule.
         """
         for p in self.sources:
             for i in range(self.task_nums):
-                if self._traj_counts[p][i] < min_trajs:
+                if len(self._windows[p][i]) < self.window_size:
                     return False
         return True
 

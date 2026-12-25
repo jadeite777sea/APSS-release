@@ -259,7 +259,7 @@ def experiment(args):
         # APSS paper mode (Algorithm 2) -- collector-side params
         apss_mode=params['sac'].get('apss_mode', False),
         apss_window_size=params['sac'].get('apss_window_size', 5),
-        apss_warmup_trajs=params['sac'].get('apss_warmup_trajs', 50),
+        apss_warmup_trajs=params['sac'].get('apss_warmup_trajs', None),
         apss_beta=params['sac'].get('apss_beta', DEFAULT_SOURCE_BETA),
     )
 

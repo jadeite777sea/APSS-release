@@ -370,22 +370,15 @@ class MTSAC():
             self.log_alpha_group.zero_()
 
     def _domain_prefixes(self, net):
-        main_prefixes = ['encoder.', 'routing_net.', 'last.']
+        # Generalist ("base") critic uses base_encoder + last; auxiliary ("group")
+        # critic uses aux_encoder (shared encoder F_psi) + group_heads. The two
+        # parameter domains are disjoint so target soft updates never cross-sync.
+        main_prefixes = ['base_encoder.', 'last.']
         group_prefixes = []
         gp = self._group_prefix(net)
         if gp:
             group_prefixes.append(gp)
-
-        indep = getattr(net, 'use_independent_group_encoder', False)
-        per_group = getattr(net, 'per_group_encoder', False)
-
-        if not indep:
-            group_prefixes.append('encoder.')
-        else:
-            if hasattr(net, 'group_encoder') and not per_group:
-                group_prefixes.append('group_encoder.')
-            if per_group and hasattr(net, 'group_encoders'):
-                group_prefixes.append('group_encoders.')
+        group_prefixes.append('aux_encoder.')
 
         return {
             'main': main_prefixes,

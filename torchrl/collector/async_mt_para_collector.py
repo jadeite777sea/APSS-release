@@ -49,14 +49,14 @@ class AsyncMultiTaskParallelCollector():
             # APSS paper mode (Algorithm 2)
             apss_mode: bool = False,
             apss_window_size: int = 5,
-            apss_warmup_trajs: int = 50,
+            apss_warmup_trajs: Optional[int] = None,
             apss_beta: float = DEFAULT_SOURCE_BETA,
               ):
 
-        # APSS paper: source-specific FIFO windows (Algorithm 2)
+        # APSS paper: source-specific FIFO windows (main paper Method)
         self.apss_mode = bool(apss_mode)
         self.apss_window_size = int(apss_window_size)
-        self.apss_warmup_trajs = int(apss_warmup_trajs)
+        self.apss_warmup_trajs = None if apss_warmup_trajs is None else int(apss_warmup_trajs)
         self.apss_beta = float(apss_beta)
 
         self.offline_only = offline_only
@@ -257,7 +257,7 @@ class AsyncMultiTaskParallelCollector():
             # APSS paper mode (Algorithm 2)
             apss_mode=False,
             apss_window_size=5,
-            apss_warmup_trajs=50,
+            apss_warmup_trajs=None,
             apss_beta=DEFAULT_SOURCE_BETA,
             shared_aux_success_vec=None,
             shared_warmup_done=None,
@@ -400,7 +400,7 @@ class AsyncMultiTaskParallelCollector():
             for k, model in shared_funcs.items():
                 local_funcs[k] = copy.deepcopy(model).to(env_info.device)
 
-            has_group = hasattr(local_funcs["pf"], "group_heads")
+            has_group = getattr(local_funcs["pf"], "group_heads", None) is not None
             train_rews, successes = [], []
             train_epoch_reward = np.zeros(task_nums)
             if not apss_mode:
@@ -595,7 +595,7 @@ class AsyncMultiTaskParallelCollector():
         
             for mode in eval_policy_modes:
                 print("[Eval] current evaluation mode:", mode)
-                if mode == "group" and not hasattr(local_funcs["pf"], "group_heads"):
+                if mode == "group" and getattr(local_funcs["pf"], "group_heads", None) is None:
                     print("[Eval] skip 'group' — group_heads not built yet.")
                     continue
 
