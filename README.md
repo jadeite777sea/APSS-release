@@ -10,8 +10,9 @@ The replay buffer uses POSIX shared memory; run on Linux with Python 3.10 and Mu
 conda create -n apss python=3.10
 conda activate apss
 pip install -r requirements.txt
-pip install git+https://github.com/Farama-Foundation/Metaworld.git@04be337a12305e393c0caf0cbf5ec7755c7c8feb
 ```
+
+`requirements.txt` installs Meta-World from Git commit `04be337a12305e393c0caf0cbf5ec7755c7c8feb` (not from PyPI).
 
 ## Training
 

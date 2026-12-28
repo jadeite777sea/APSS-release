@@ -65,7 +65,7 @@ def _prefill_replay_from_dir(dst_buf: SharedReplayBuffer,
     Load saved snapshot directory (meta.json / data.npz) into existing dst_buf.
     Copies the first max_steps entries of common fields (chronological) and aligns _size/_top.
     """
-    loaded = SharedReplayBuffer.load_from_dir(dst_buf,dirpath)
+    loaded = SharedReplayBuffer.load_from_dir(dirpath)
 
     if loaded.task_nums != dst_buf.task_nums:
         raise ValueError(f"task_nums mismatch: src={loaded.task_nums}, dst={dst_buf.task_nums}")
@@ -256,7 +256,7 @@ def experiment(args):
         logger_args = eval_logger_args,
         save_dir = params['general_setting']['save_dir'],
         offline_only = params['general_setting']['offline_only'],
-        # APSS paper mode (Algorithm 2) -- collector-side params
+        # APSS collector parameters
         apss_mode=params['sac'].get('apss_mode', False),
         apss_window_size=params['sac'].get('apss_window_size', 5),
         apss_warmup_trajs=params['sac'].get('apss_warmup_trajs', None),

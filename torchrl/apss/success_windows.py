@@ -1,11 +1,9 @@
-"""
-APSS paper: Source-specific FIFO trajectory windows and
-task-adaptive policy-source weighting.
+"""Source-specific FIFO trajectory windows and task-adaptive source weighting.
 
 References:
   - Eq. (3):  S_{p,i} = (1/|Q_{p,i}|) * sum_{tau in Q_{p,i}} y(tau)
   - Eq. (10): [w_{g,i}, w_{a,i}] = Softmax(beta * [S_{g,i}, S_{a,i}])
-  - Algorithm 2, Lines 4-8 (window init), 16-17 (append), 21-28 (weighting)
+  - Eq. (12): sample-count split from w_{g,i}
 """
 from __future__ import annotations
 
@@ -17,7 +15,7 @@ DEFAULT_SOURCE_BETA = 1.0
 
 
 # ──────────────────────────────────────────────────────────────
-# Source-specific FIFO windows  (Algorithm 2, Lines 4-8)
+# Source-specific FIFO windows (capacity W per task and source)
 # ──────────────────────────────────────────────────────────────
 
 class SuccessWindows:
@@ -45,9 +43,9 @@ class SuccessWindows:
         self.task_nums = task_nums
         self.window_size = window_size
         self.sources = sources
-        # Q_{p,i}: deque of bool/int per (source, task)
+        # Q_{p,i}: deque of 0/1 outcomes, shape per entry scalar, maxlen W
         self._windows: dict[str, list[deque]] = {}
-        # Total trajectory count per (source, task) — for warm-up threshold
+        # Cumulative trajectory counts per (source, task); kept only for checkpoint state, not warm-up
         self._traj_counts: dict[str, list[int]] = {}
         for p in sources:
             self._windows[p] = [
@@ -55,12 +53,10 @@ class SuccessWindows:
             ]
             self._traj_counts[p] = [0] * task_nums
 
-    # ── Algorithm 2, Lines 16-17 ──
     def append(self, source: str, task_idx: int, success: bool) -> None:
         """
-        Append y(tau) to Q_{p,i} and remove the oldest entry
-        if the window exceeds capacity W.
-        Also increments the total trajectory counter for warm-up tracking.
+        Append y(tau) to Q_{p,i}, dropping the oldest entry when len > W.
+        Also increments _traj_counts (used only when saving checkpoint state).
         """
         self._windows[source][task_idx].append(int(success))
         self._traj_counts[source][task_idx] += 1
@@ -80,18 +76,15 @@ class SuccessWindows:
             dtype=np.float32,
         )
 
-    # ── Main paper, "Task-Wise Policy-Source Weighting": warm-up check ──
+    # ── Warm-up check ──
     def warmup_done(self, min_trajs: int | None = None) -> bool:
         """
-        Main paper warm-up rule (Section "Task-Wise Policy-Source Weighting"):
+        Current warm-up rule: adaptive weights and regrouping start only when every
+        policy source's FIFO window on every task is full, i.e. |Q_{p,i}| = W for all
+        p in sources and all task indices i (W = window_size, default 5). Warm-up
+        depends on filled window lengths, never on cumulative trajectory counts.
 
-        The adaptive mechanisms are activated only after every task–policy-source
-        pair has accumulated at least W training trajectories, where W is the
-        FIFO window capacity (apss_window_size, W=5 in the paper). Equivalently,
-        every source-specific FIFO window Q_{p,i} is full (|Q_{p,i}| = W).
-
-        `min_trajs` is accepted only for backward-compatible call signatures and
-        is intentionally ignored so warm-up always follows the paper's W rule.
+        `min_trajs` is accepted for backward-compatible call signatures and ignored.
         """
         for p in self.sources:
             for i in range(self.task_nums):

@@ -8,7 +8,6 @@ import copy
 from collections import OrderedDict
 from queue import Empty
 from .env_info import EnvInfo
-# APSS paper: source-specific FIFO windows and task-adaptive weighting
 from torchrl.apss.success_windows import DEFAULT_SOURCE_BETA, SuccessWindows, compute_source_weights
 from torchrl.utils import EvalLogger
 from typing import Union
@@ -46,14 +45,12 @@ class AsyncMultiTaskParallelCollector():
             replay_use_compression=True,     # np.savez_compressed
             offline_only: bool = False,
             eval_policy_modes=("base",),
-            # APSS paper mode (Algorithm 2)
             apss_mode: bool = False,
             apss_window_size: int = 5,
             apss_warmup_trajs: Optional[int] = None,
             apss_beta: float = DEFAULT_SOURCE_BETA,
               ):
 
-        # APSS paper: source-specific FIFO windows (main paper Method)
         self.apss_mode = bool(apss_mode)
         self.apss_window_size = int(apss_window_size)
         self.apss_warmup_trajs = None if apss_warmup_trajs is None else int(apss_warmup_trajs)
@@ -95,11 +92,11 @@ class AsyncMultiTaskParallelCollector():
         self.shared_p_base_vec = self.manager.list(
             [0.5 for _ in range(len(self.env_info.task_names))]
         )
-        # APSS paper: auxiliary success rates S_{a,i} for trainer's grouping
+        # Auxiliary success rates S_{a,i} (float32 [N]) shared with trainer for grouping
         self.shared_aux_success_vec = self.manager.list(
             [0.0 for _ in range(len(self.env_info.task_names))]
         )
-        # APSS paper: warm-up completion flag (Algorithm 2, Line 21)
+        # True once every task's generalist and auxiliary FIFO windows are full (W each)
         self.shared_warmup_done = mp.Value(ctypes.c_bool, False)
 
         self.pre_train_epochs = pre_train_epochs
@@ -226,8 +223,8 @@ class AsyncMultiTaskParallelCollector():
 
     def get_aux_success_vec(self):
         """
-        APSS paper: read S_{a,i} from shared memory for trainer grouping.
-        Returns [N] float32 array or None.
+        Read auxiliary success rates S_{a,i} from shared memory for grouping.
+        Returns float32 array of shape [N], or None if unavailable.
         """
         if not hasattr(self, "shared_aux_success_vec") or self.shared_aux_success_vec is None:
             return None
@@ -237,7 +234,7 @@ class AsyncMultiTaskParallelCollector():
         return np.asarray(vals, dtype=np.float32)
 
     def is_warmup_done(self):
-        """APSS paper: check if warm-up phase is complete (Algorithm 2, Line 21)."""
+        """True once every task-source FIFO window has filled (|Q_{p,i}| = W)."""
         if not hasattr(self, "shared_warmup_done"):
             return False
         return bool(self.shared_warmup_done.value)
@@ -254,7 +251,6 @@ class AsyncMultiTaskParallelCollector():
             replay_save_cfg,
             shared_eval_hist_map=None,
             shared_p_base_vec=None,
-            # APSS paper mode (Algorithm 2)
             apss_mode=False,
             apss_window_size=5,
             apss_warmup_trajs=None,
@@ -304,7 +300,7 @@ class AsyncMultiTaskParallelCollector():
 
         task_nums = env_info.env.task_nums
 
-        # APSS paper: create source-specific FIFO windows (Algorithm 2, Lines 4-8)
+        # Source-specific FIFO windows Q_{p,i}, each a deque(maxlen=W) per task
         success_windows = None
         if apss_mode:
             success_windows = SuccessWindows(
@@ -312,7 +308,7 @@ class AsyncMultiTaskParallelCollector():
                 window_size=apss_window_size,
                 sources=("g", "a"),
             )
-            print(f"[train_worker] APSS paper: SuccessWindows(W={apss_window_size})", flush=True)
+            print(f"[train_worker] SuccessWindows(W={apss_window_size})", flush=True)
 
         train_rew = np.zeros(task_nums)
         success = np.zeros(task_nums)
@@ -437,7 +433,7 @@ class AsyncMultiTaskParallelCollector():
                         train_rews.append(train_rew[i])
                         train_rew[i] = 0
                         successes.append(success[i])
-                        # APSS paper: append to source-specific FIFO window (Alg.2, L16-17)
+                        # Append y(tau) only to the acting source's FIFO window on task i
                         if success_windows is not None:
                             src = "g" if policy_mode_vec[i] == 0 else "a"
                             success_windows.append(src, i, bool(success[i]))
@@ -445,6 +441,8 @@ class AsyncMultiTaskParallelCollector():
 
                 if apss_mode:
                     needs_source = np.asarray(done, dtype=bool)
+                    # After all task-source windows are full (each |Q_{p,i}| = W), refresh
+                    # source weights (Eq. 10) whenever a finished episode updates a window.
                     if has_group and np.any(needs_source) and success_windows.warmup_done(apss_warmup_trajs):
                         sa = success_windows.success_rate_vec("a")
                         p_base_vec, _ = compute_source_weights(

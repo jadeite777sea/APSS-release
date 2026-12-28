@@ -24,22 +24,7 @@
     "net": {
         "base_type": "mlp",
         "hidden_shapes": [400, 400],
-        "em_hidden_shapes": [400],
-        "module_hidden": 400,
-        "module_num": 1,
-        "gate_hiddens": [256, 256],
-        "top_k": null,
-        "rescale_prob": true,
-        "route_as_sample": false,
-        "use_resnet": true,
-        "resrouting": true,
-        "task_num": 50,
-        "explore_sample": true,
-        "temperature_sample": false,
-        "use_independent_group_encoder": false,
-        "per_group_encoder": false,
-        "fuse": "mul",
-        "fuseg": "z_only"
+        "task_num": 50
     },
     "general_setting": {
         "discount": 0.99,

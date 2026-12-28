@@ -1,4 +1,5 @@
 from __future__ import annotations
+import warnings
 import numpy as np
 import torch
 import torch.nn as nn
@@ -984,22 +985,28 @@ class RoutingModule(nn.Module):
 
 class RoutingNet(nn.Module):
     """
-    Dual-branch task-conditioned network aligned with the APSS main paper.
+    Dual-branch task-conditioned network for the generalist and auxiliary policies.
 
-    - ``base`` branch (generalist MTSAC backbone, ``policy_mode="base"``):
-      a fully shared MLP trunk ``base_encoder`` + ``last`` head taking
-      [s_t, one_hot(e_i)] (and action a_t for the critic). Its output depends
-      on both the state and the one-hot task representation.
+    - ``base`` branch (generalist, ``policy_mode="base"``): fully shared MLP trunk
+      ``base_encoder`` + ``last`` head on [s_t, one_hot(e_i)] (and action a_t for
+      the critic). Input shapes: (B, D) or (B, T, D) with D = 39 + N (actor) or
+      43 + N (critic, assembled in FlattenRoutingNet).
+    - ``group`` branch (auxiliary, ``policy_mode="group"``): shared encoder
+      ``aux_encoder`` F_psi followed by the module bank ``group_heads`` with one
+      module M_j per group (Eq. 9: o_{t,i} = sum_j d_{ij} M_j(F_psi(s_t, e_i))).
 
-    - ``group`` branch (auxiliary policy/critic, ``policy_mode="group"``):
-      auxiliary shared encoder ``aux_encoder`` F_psi(s_t, e_i) (or F_psi(s_t, a_t, e_i)
-      for the critic) followed by the specialized module bank ``group_heads``
-      with one module M_j per task group (Eq. 9: o_{t,i} = sum_j d_{ij} M_j(F_psi)).
-
-    The generalist and auxiliary branches use disjoint parameters. Rebuilding
-    ``group_heads`` reinitializes the specialized modules while retaining
-    ``aux_encoder`` (the auxiliary shared encoder F_psi).
+    On regrouping, ``build_group_heads`` rebuilds and reinitializes only
+    ``group_heads``; ``aux_encoder`` (F_psi) and ``base_encoder`` are retained.
+    Legacy config fields in ``_DEPRECATED_NET_FIELDS`` are accepted with a
+    deprecation warning and ignored, so they never alter network weights.
     """
+    _DEPRECATED_NET_FIELDS = (
+        "em_hidden_shapes", "module_hidden", "module_num", "gate_hiddens", "top_k",
+        "rescale_prob", "route_as_sample", "use_resnet", "resrouting", "explore_sample",
+        "temperature_sample", "use_independent_group_encoder", "per_group_encoder",
+        "fuse", "fuseg", "cond_ob", "module_hidden_init_func",
+    )
+
     def __init__(
             self,
             task_num,
@@ -1007,39 +1014,29 @@ class RoutingNet(nn.Module):
             base_type,
             input_shape,
             hidden_shapes,
-            em_hidden_shapes,
-            module_hidden,
-            module_num,
-            gate_hiddens,
-            top_k = None,
-            rescale_prob = True,
-            route_as_sample = False,
-            use_resnet = False,
-            resrouting = False,
-            cond_ob = False,
-            explore_sample = False,
-            temperature_sample = False,
-            module_hidden_init_func = init.basic_init,
             last_init_func = init.uniform_init,
             activation_func = F.relu,
-            fuse="mul",
-            fuseg="z_only",
-            use_independent_group_encoder: bool = False,
-            per_group_encoder: bool = False,
             **kwargs):
 
         super().__init__()
+
+        deprecated_used = sorted(k for k in kwargs if k in self._DEPRECATED_NET_FIELDS)
+        if deprecated_used:
+            # FutureWarning is shown by default, unlike DeprecationWarning
+            warnings.warn(
+                "Deprecated RoutingNet 'net' config field(s) ignored and scheduled "
+                "for removal; please delete them from your config: "
+                + ", ".join(deprecated_used),
+                FutureWarning,
+                stacklevel=2,
+            )
 
         self.task_num = task_num
         self.base_input_shape = int(np.sum(input_shape[:-1]))
         self.em_input_shape = int(input_shape[-1])
         self.activation_func = activation_func
-        self.cond_ob = cond_ob
-        self.use_independent_group_encoder = use_independent_group_encoder
-        self.per_group_encoder = per_group_encoder
 
-        # Full conditioning input: [state, task_embedding] for actor,
-        # [state, action, task_embedding] for critic (assembled in FlattenRoutingNet).
+        # Input [s_t, e_i] for actor (or [s_t, a_t, e_i] for critic), dim = base_input_shape + em_input_shape
         full_in_dim = self.base_input_shape + self.em_input_shape
         enc_hidden = list(hidden_shapes)
 
