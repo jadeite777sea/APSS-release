@@ -82,7 +82,6 @@ class MTSAC():
             ckpt_interval = 0,
             resume = False,
 
-            # APSS paper mode (Algorithm 2)
             apss_mode=False,
             apss_delta=0.2,
             apss_hgrp_steps=3_000_000,
@@ -236,7 +235,6 @@ class MTSAC():
                 f"group_assignment length={len(ga)} mismatches task_nums={self.task_nums}"
             self.group_k = max(int(max(ga)) + 1, self.group_k)
 
-        # ---- APSS paper mode (Algorithm 2) ----
         self.apss_mode = bool(apss_mode)
         self.apss_delta = float(apss_delta)
         self.apss_hgrp_steps = int(apss_hgrp_steps)

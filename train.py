@@ -61,21 +61,20 @@ if getattr(args, "set", []):
 def _prefill_replay_from_dir(dst_buf: SharedReplayBuffer,
                              dirpath: str,
                              max_steps: Optional[int] = None):
-    """
-    Load saved snapshot directory (meta.json / data.npz) into existing dst_buf.
-    Copies the first max_steps entries of common fields (chronological) and aligns _size/_top.
-    """
+    """Append snapshot rows in stored order, subject to capacity and max_steps."""
     loaded = SharedReplayBuffer.load_from_dir(dirpath)
 
     if loaded.task_nums != dst_buf.task_nums:
         raise ValueError(f"task_nums mismatch: src={loaded.task_nums}, dst={dst_buf.task_nums}")
-    take = loaded.num_steps_can_sample()
+    capacity = int(dst_buf._max_replay_buffer_size)
+    start = int(dst_buf._size[0])
+    take = min(loaded.num_steps_can_sample(), capacity - start)
     if max_steps is not None:
         take = min(take, int(max_steps))
-    take = min(take, int(dst_buf._max_replay_buffer_size))
     if take <= 0:
         print(f"[ReplayPrefill] nothing to copy from {dirpath}")
         return
+    end = start + take
 
     src_keys = set(loaded.tags.keys())
     dst_keys = set(dst_buf.tags.keys())
@@ -91,10 +90,10 @@ def _prefill_replay_from_dir(dst_buf: SharedReplayBuffer,
             print(f"[ReplayPrefill] skip {k} due to shape mismatch: "
                 f"src tail={src_arr.shape[2:]}, dst tail={dst_arr.shape[2:]}")
             continue
-        dst_arr[:take] = src_arr
+        dst_arr[start:end] = src_arr
 
-    dst_buf._size[0] = take
-    dst_buf._top[0]  = take % int(dst_buf._max_replay_buffer_size)
+    dst_buf._size[0] = end
+    dst_buf._top[0] = end % capacity
     print(f"[ReplayPrefill] loaded {take} steps × {dst_buf.task_nums} tasks from {dirpath}")
     
 
